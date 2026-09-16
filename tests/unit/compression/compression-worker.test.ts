@@ -7,6 +7,7 @@ import {
 } from "../../../open-sse/services/compression/compressionWorkerProtocol.ts";
 import {
   closeCompressionWorkerPoolForTests,
+  CompressionWorkerError,
   CompressionWorkerPool,
 } from "../../../open-sse/services/compression/compressionWorkerPool.ts";
 import {
@@ -127,11 +128,22 @@ describe("compression worker execution", () => {
     assert.deepEqual(steps, ["rtk", "caveman"]);
   });
 
-  it("fails open without inline compression when a job times out", async () => {
+  it("rejects a timed-out pool job and marks it unsafe for inline retry", async () => {
     const pool = new CompressionWorkerPool({ size: 1, timeoutMs: 1, idleMs: 100 });
     try {
-      const result = await pool.run(body, "stacked", { config });
-      assert.deepEqual(result, { body, compressed: false, stats: null });
+      let fault: unknown;
+      await assert.rejects(
+        pool.run(body, "stacked", { config }).catch((error) => {
+          fault = error;
+          throw error;
+        }),
+        CompressionWorkerError
+      );
+      assert.equal(
+        (fault as { retryInProcess?: boolean }).retryInProcess,
+        false,
+        "the caller must degrade instead of repeating timed-out CPU work on the main thread"
+      );
     } finally {
       await pool.close();
     }
