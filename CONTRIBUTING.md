@@ -215,14 +215,14 @@ npm run check
 # Gated real-upstream combo smoke (requires test-stand SSH access + real provider credits)
 # Hits REAL providers — costs a little. NEVER runs in CI. Skips cleanly without both env vars.
 # Needs: SSH access to OMNIROUTE_TEST_VPS_HOST (sources a read-only DB snapshot from the stand).
-RUN_COMBO_LIVE=1 OMNIROUTE_TEST_VPS_HOST=<user>@<host> npm run test:combo:live
+RUN_COMBO_LIVE=1 OMNIROUTE_TEST_VPS_HOST='<user>@<host>' npm run test:combo:live
 
 # Phase-3 live HTTP smoke — plain Node ESM scripts, hit the configured live server directly.
 # Requires: COMBO_LIVE_BASE_URL + OMNIROUTE_TEST_VPS_HOST (combos created/torn down via SSH sqlite).
 # Hits REAL providers (small cost). Creates/deletes only __live_test__* combos. NEVER runs in CI.
 # Honors COMBO_LIVE_API_KEY if the target server enforces REQUIRE_API_KEY; skips cleanly when unset.
-COMBO_LIVE_BASE_URL=http://<host>:20128 OMNIROUTE_TEST_VPS_HOST=<user>@<host> npm run test:combo:live:vps          # 7 HTTP scenarios (priority/round-robin/weighted/cost/fusion/auto + health)
-COMBO_LIVE_BASE_URL=http://<host>:20128 OMNIROUTE_TEST_VPS_HOST=<user>@<host> npm run test:combo:live:vps:failover # adds a real cross-provider failover scenario (8 total)
+COMBO_LIVE_BASE_URL='http://<host>:20128' OMNIROUTE_TEST_VPS_HOST='<user>@<host>' npm run test:combo:live:vps          # 7 HTTP scenarios (priority/round-robin/weighted/cost/fusion/auto + health)
+COMBO_LIVE_BASE_URL='http://<host>:20128' OMNIROUTE_TEST_VPS_HOST='<user>@<host>' npm run test:combo:live:vps:failover # adds a real cross-provider failover scenario (8 total)
 ```
 
 Coverage notes:

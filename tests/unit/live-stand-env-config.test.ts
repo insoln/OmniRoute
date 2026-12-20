@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   assertMatchingStandHosts,
+  formatRemoteShellPath as formatVpsRemoteShellPath,
   getComboLiveConfig,
   isLiveVpsConfigured,
 } from "../../scripts/test/_vpsClient.mjs";
@@ -130,6 +131,20 @@ test("_liveHarness requires both RUN_COMBO_LIVE=1 and OMNIROUTE_TEST_VPS_HOST", 
   assert.equal(formatRemoteShellPath(".omniroute/.env"), "'.omniroute/.env'");
   assert.equal(formatRemoteShellPath("/srv/stand/.env"), "'/srv/stand/.env'");
 
+  // _vpsClient's sshSqlite() must quote the remote DB path the same way.
+  assert.equal(
+    formatVpsRemoteShellPath("~/.omniroute/storage.sqlite"),
+    "\"$HOME\"/'.omniroute/storage.sqlite'"
+  );
+  assert.equal(
+    formatVpsRemoteShellPath("/srv/stand/storage.sqlite"),
+    "'/srv/stand/storage.sqlite'"
+  );
+  assert.equal(
+    formatVpsRemoteShellPath("/srv/stand with space/storage.sqlite"),
+    "'/srv/stand with space/storage.sqlite'"
+  );
+
   const prevRun = process.env.RUN_COMBO_LIVE;
   const prevHost = process.env.OMNIROUTE_TEST_VPS_HOST;
   try {
@@ -145,7 +160,7 @@ test("_liveHarness requires both RUN_COMBO_LIVE=1 and OMNIROUTE_TEST_VPS_HOST", 
   }
 });
 
-test("homolog playwright config reads HOMOLOG_BASE_URL from env and skips projects when unset", () => {
+test("homolog playwright config reads HOMOLOG_BASE_URL from env and defines no projects when unset", () => {
   assert.equal(resolveHomologBaseUrl({}), undefined);
   assert.equal(resolveHomologBaseUrl({ HOMOLOG_BASE_URL: "   " }), undefined);
   assert.equal(

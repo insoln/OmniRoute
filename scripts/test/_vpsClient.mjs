@@ -8,7 +8,7 @@
  * Combo create/delete mechanism: SSH-sqlite fallback.
  * /api/combos requires management auth (returns 401 unauthenticated).
  * We insert/delete rows directly via:
- *   execFileSync("ssh", [VPS_SSH_HOST, "sqlite3", VPS_DB_PATH], { input: SQL })
+ *   execFileSync("ssh", [vpsSshHost, "sqlite3", formatRemoteShellPath(vpsDbPath)], { input: SQL })
  * Values are static test-scoped data — no untrusted interpolation.
  *
  * combos table schema (PRAGMA table_info):
@@ -163,6 +163,19 @@ export async function chat(model, { maxTokens = 16, content } = {}) {
 // ---------------------------------------------------------------------------
 // Combo create/delete via SSH sqlite
 // ---------------------------------------------------------------------------
+/**
+ * Quote a remote path so `ssh` passes it to the remote shell as one argument.
+ * Mirrors `formatRemoteShellPath()` in tests/integration/combo-live/_liveHarness.ts.
+ */
+export function formatRemoteShellPath(remotePath) {
+  const quote = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+  if (remotePath === "~") return '"$HOME"';
+  if (remotePath.startsWith("~/")) {
+    return `"$HOME"/${quote(remotePath.slice(2))}`;
+  }
+  return quote(remotePath);
+}
+
 function sshSqlite(sql) {
   const { baseUrl, vpsSshHost, vpsDbPath } = getComboLiveConfig();
   if (!vpsSshHost) {
@@ -173,7 +186,7 @@ function sshSqlite(sql) {
   assertMatchingStandHosts(baseUrl, vpsSshHost);
   // Pipe SQL via stdin to avoid shell quoting issues with complex SQL statements.
   // ssh + sqlite3 reads from stdin when no trailing SQL arg is given.
-  return execFileSync("ssh", [vpsSshHost, "sqlite3", vpsDbPath], {
+  return execFileSync("ssh", [vpsSshHost, "sqlite3", formatRemoteShellPath(vpsDbPath)], {
     input: sql,
     encoding: "utf8",
     timeout: 15_000,

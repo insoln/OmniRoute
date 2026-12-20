@@ -193,8 +193,8 @@ matrix automatically, without any label.
 - [ ] `npm run test:coverage` — gate 60/60/60/60 satisfied (statements/lines/functions/branches)
 - [ ] `npm run test:integration` — pass (if changes touch DB / handlers)
 - [ ] `npm run test:combo:matrix` — pass (combo strategy matrix: proves all 22 public routing strategies' selection decisions deterministically; run when touching combo routing, strategy resolution, or fallback logic)
-- [ ] `RUN_COMBO_LIVE=1 OMNIROUTE_TEST_VPS_HOST=<user>@<host> npm run test:combo:live` — **optional/manual** (gated real-upstream smoke; sources a read-only DB snapshot from the operator's test stand; hits real providers, costs credits; never runs in CI; skips cleanly without both env vars)
-- [ ] `COMBO_LIVE_BASE_URL=http://<host>:20128 OMNIROUTE_TEST_VPS_HOST=<user>@<host> npm run test:combo:live:vps` — **optional/manual** (Phase-3 live smoke: 7 HTTP scenarios against the configured test stand via plain Node ESM; requires SSH access to `$OMNIROUTE_TEST_VPS_HOST`; creates/deletes only `__live_test__*` combos; hits real providers; never runs in CI; skips cleanly when unset)
+- [ ] `RUN_COMBO_LIVE=1 OMNIROUTE_TEST_VPS_HOST='<user>@<host>' npm run test:combo:live` — **optional/manual** (gated real-upstream smoke; sources a read-only DB snapshot from the operator's test stand; hits real providers, costs credits; never runs in CI; skips cleanly without both env vars)
+- [ ] `COMBO_LIVE_BASE_URL='http://<host>:20128' OMNIROUTE_TEST_VPS_HOST='<user>@<host>' npm run test:combo:live:vps` — **optional/manual** (Phase-3 live smoke: 7 HTTP scenarios against the configured test stand via plain Node ESM; requires SSH access to `$OMNIROUTE_TEST_VPS_HOST`; creates/deletes only `__live_test__*` combos; hits real providers; never runs in CI; skips cleanly when unset)
 - [ ] `npm run test:e2e` — pass (UI changes)
 - [ ] `npm run test:protocols:e2e` — pass (MCP/A2A changes)
 - [ ] `npm run test:ecosystem` — pass

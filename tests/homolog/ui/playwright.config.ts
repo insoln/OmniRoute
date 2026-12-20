@@ -37,7 +37,8 @@ export function buildHomologPlaywrightConfig(env: NodeJS.ProcessEnv = process.en
       trace: "retain-on-failure",
       screenshot: "only-on-failure",
     },
-    // Skip UI homolog projects when HOMOLOG_BASE_URL is unset so no concrete host is targeted by default.
+    // When HOMOLOG_BASE_URL is unset, define no projects so no concrete host is targeted by default.
+    // Playwright then reports "No tests found"; pass --pass-with-no-tests for a clean no-op run.
     projects: baseURL
       ? [
           { name: "setup", testMatch: /auth\.setup\.ts/ },

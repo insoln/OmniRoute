@@ -83,8 +83,8 @@ does break a locator (e.g. a renamed button label or a moved settings page):
 2. Update the spec in `tests/homolog/ui/`.
 3. Re-run `npm run homolog` against the test stand to confirm the fix, or run a single
    Playwright spec directly after exporting `HOMOLOG_BASE_URL` and `HOMOLOG_ADMIN_PASSWORD`
-   (`playwright.config.ts` does not load `.env.homolog` on its own and skips UI projects
-   when `HOMOLOG_BASE_URL` is unset), then commit:
+   (`playwright.config.ts` does not load `.env.homolog` on its own; when `HOMOLOG_BASE_URL` is
+   unset it defines no UI projects, so add `--pass-with-no-tests` for a clean no-op), then commit:
 
    ```bash
    npx playwright test -c tests/homolog/ui/playwright.config.ts tests/homolog/ui/routes.spec.ts

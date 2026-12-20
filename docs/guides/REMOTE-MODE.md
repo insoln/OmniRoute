@@ -228,7 +228,7 @@ instead of letting the login fail silently (#8046).
 
 ```bash
 # On the machine running the BROWSER:
-ssh -L 20128:127.0.0.1:20128 -L 1455:127.0.0.1:1455 <user>@192.168.1.10
+ssh -L 20128:127.0.0.1:20128 -L 1455:127.0.0.1:1455 '<user>@192.168.1.10'
 # then browse to http://localhost:20128 and connect Codex from there
 ```
 
