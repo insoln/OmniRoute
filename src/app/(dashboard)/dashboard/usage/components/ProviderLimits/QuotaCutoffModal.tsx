@@ -55,10 +55,19 @@ function resolveEffectiveCutoffPatch(
   quotaPreflightDisabled: boolean,
   current: Record<string, number> | null
 ): Record<string, number | null> | null {
-  if (Object.keys(patch).length > 0) return patch;
-  return quotaPreflightDisabled && current && Object.keys(current).length > 0
-    ? { ...current }
-    : null;
+  const hasPatch = Object.keys(patch).length > 0;
+  if (!quotaPreflightDisabled) return hasPatch ? patch : null;
+  if (Object.values(patch).some((value) => typeof value === "number")) return patch;
+  if (!current || Object.keys(current).length === 0) return hasPatch ? patch : null;
+  // Saving while the stale opt-out is active only clears it when the request still
+  // carries a numeric cutoff. When the user clears one window, include the remaining
+  // configured cutoffs so the save clears the opt-out as the warning promises.
+  const merged: Record<string, number | null> = { ...current, ...patch };
+  return Object.values(merged).some((value) => typeof value === "number")
+    ? merged
+    : hasPatch
+      ? patch
+      : null;
 }
 
 const OPTOUT_WARNING_COPY = {

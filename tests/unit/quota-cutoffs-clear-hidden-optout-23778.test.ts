@@ -146,6 +146,13 @@ test("PATCH clears stale opt-out for 0% threshold, partial PSD, and single-key P
   assert.deepEqual(updatedSingle.quotaWindowThresholds, { weekly: 15 });
 });
 
+test("saving cutoffs preserves an explicit quotaPreflightEnabled: true", async () => {
+  const conn = await seed("claude", { quotaPreflightEnabled: true }, { weekly: 5 });
+  const updated = await patch(conn.id, { quotaWindowThresholds: { weekly: 15 } });
+  assert.equal(updated.providerSpecificData.quotaPreflightEnabled, true);
+  assert.deepEqual(updated.quotaWindowThresholds, { weekly: 15 });
+});
+
 test("explicit API opt-out (#2844/#15574), explicit true, and non-cutoff edits preserve quotaPreflightEnabled", async () => {
   const claude = await seed("claude", { quotaPreflightEnabled: false });
   const keptFalse = await patch(claude.id, {

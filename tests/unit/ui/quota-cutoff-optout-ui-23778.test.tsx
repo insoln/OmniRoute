@@ -85,6 +85,38 @@ function renderCard(providerSpecificData: Record<string, unknown>, onOpenCutoff 
 }
 
 describe("QuotaCutoffModal opt-out warnings and re-enable (#23778)", () => {
+  it("clearing the last cutoff while quotaPreflightDisabled does not submit a numeric cutoff", async () => {
+    const onSave = vi.fn(async () => {});
+    renderModal({
+      current: { weekly: 10 },
+      quotaPreflightDisabled: true,
+      onSave,
+    });
+    fireEvent.change(screen.getByLabelText("Weekly"), { target: { value: "" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(onSave).toHaveBeenCalledWith({ weekly: null });
+  });
+
+  it("clearing one window while quotaPreflightDisabled submits remaining cutoffs", async () => {
+    const onSave = vi.fn(async () => {});
+    renderModal({
+      windows: [
+        { key: "weekly", displayName: "Weekly" },
+        { key: "session", displayName: "Session" },
+      ],
+      current: { weekly: 10, session: 20 },
+      quotaPreflightDisabled: true,
+      onSave,
+    });
+    fireEvent.change(screen.getByLabelText("Weekly"), { target: { value: "" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(onSave).toHaveBeenCalledWith({ weekly: null, session: 20 });
+  });
+
   it("shows tailored warnings for quotaPreflightEnabled, limitPolicy, both, and hides when clear", async () => {
     const onReenable = vi.fn(async () => {});
     const { rerender } = renderModal({
@@ -161,6 +193,10 @@ describe("QuotaCard, HealthAccountCardContent, and useReenableQuotaChecks (#2377
   it("surfaces quotaPreflightEnabled:false in HealthAccountCardContent across locales", () => {
     for (const locale of ["en", "zh-CN"] as const) {
       cleanup();
+      const messages = locale === "en" ? en : zh;
+      const expected =
+        (messages.usage as { healthQuotaCutoffsDisabled?: string }).healthQuotaCutoffsDisabled ??
+        "Quota cutoffs are disabled for this account (quotaPreflightEnabled: false).";
       const account = buildHealthAccount(
         {
           id: "claude-tip",
@@ -174,11 +210,7 @@ describe("QuotaCard, HealthAccountCardContent, and useReenableQuotaChecks (#2377
         { availability: availability("claude-tip", decision()), availabilityObservedAt: now }
       );
       render(wrapIntl(<HealthAccountCardContent account={account} label="Claude" />, locale));
-      expect(
-        screen.getByText(
-          "Quota cutoffs are disabled for this account (quotaPreflightEnabled: false)."
-        )
-      ).toBeTruthy();
+      expect(screen.getByText(expected)).toBeTruthy();
     }
   });
 

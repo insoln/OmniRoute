@@ -1,0 +1,1 @@
+- **fix(providers):** Saving numeric quota cutoffs now clears a stale stored `quotaPreflightEnabled: false` opt-out unless the same request sends an explicit boolean, while the Provider Limits UI warns about disabled quota checks and offers a one-click re-enable.
