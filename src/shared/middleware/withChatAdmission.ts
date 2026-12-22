@@ -71,6 +71,7 @@ export function withChatAdmission(
       controller: options.controller,
       largeBodyBytes: options.largeBodyBytes,
       hardMaxBytes: options.hardMaxBytes,
+      heapPressureCheck: options.heapPressureCheck,
     });
     if (admission.admit === false) {
       void logAdmissionRejection(admission.response, {
