@@ -360,6 +360,8 @@ export class ChatAdmissionController {
   /** #12135: acquisition time of every live heavy lease, keyed by an opaque token, so the
    * capacity 503 can advertise a `Retry-After` derived from observed occupancy. */
   #heavyLeaseStartedAt = new Map<symbol, number>();
+  /** #23776: acquisition time of every live healthy-headroom lease so healthy-heap
+   * capacity 503s reflect headroom turnover alongside primary leases. */
   #healthyLeaseStartedAt = new Map<symbol, number>();
   /** Per-key FIFOs. A key groups one client's waiters so they are served
    * round-robin against the shared budget instead of monopolizing a strict
@@ -473,7 +475,7 @@ export class ChatAdmissionController {
         this.#activeHealthy = Math.max(0, this.#activeHealthy - 1);
         this.#healthyLeaseStartedAt.delete(token);
         done();
-        this.#dispatchFair();
+        this.#drainWaiters();
       },
     };
   }
@@ -564,7 +566,7 @@ export class ChatAdmissionController {
         this.#activeHeavy = Math.max(0, this.#activeHeavy - 1);
         this.#heavyLeaseStartedAt.delete(token);
         done();
-        this.#dispatchFair();
+        this.#drainWaiters();
       },
     };
   }
@@ -577,10 +579,10 @@ export class ChatAdmissionController {
    * hint is the larger of:
    *  - `queueMs`, the bounded wait the caller already exhausted — the server itself needed
    *    longer than that, so advertising less is dishonest; and
-   *  - the age of the YOUNGEST live heavy lease: the time since heavyweight capacity last
-   *    turned over. Every slot has been continuously held at least that long, so it is the
-   *    observed floor on how long "busy" has lasted (the oldest lease would be a pessimist
-   *    with N slots in flight).
+   *  - the age of the YOUNGEST live eligible lease: the time since capacity last turned
+   *    over. For healthy-heap requests (`includeHealthyHeadroom: true`, default), both
+   *    primary and healthy-headroom leases can unblock admission (#23776); under heap
+   *    pressure (`includeHealthyHeadroom: false`), only primary leases can.
    * Rounded up and capped at `CHAT_ADMISSION_RETRY_AFTER_MAX_SECONDS`. The response
    * builders floor the result at their historical value (1 s structural, 2 s byte-stage),
    * so an idle gate answers exactly as before.
@@ -598,6 +600,14 @@ export class ChatAdmissionController {
     const occupancyMs = Number.isFinite(youngestAgeMs) ? youngestAgeMs : 0;
     const hintSeconds = Math.ceil(Math.max(0, queueMs, occupancyMs) / 1000);
     return Math.min(CHAT_ADMISSION_RETRY_AFTER_MAX_SECONDS, Math.max(1, hintSeconds));
+  }
+
+  /** First try primary capacity, then a healthy-headroom slot when the live probe is healthy (#23776). */
+  #tryAcquireForWaiter(heapPressureCheck?: () => boolean): ChatAdmissionLease | null {
+    return (
+      this.tryAcquireHeavy() ??
+      (heapPressureCheck?.() === false ? this.tryAcquireHealthyHeadroom() : null)
+    );
   }
 
   /**
@@ -623,19 +633,21 @@ export class ChatAdmissionController {
    * `null` (retryable 503) and never parks; the charge is released on wake,
    * abort, or timeout.
    */
-  #tryAcquireForWaiter(heapPressureCheck?: () => boolean): ChatAdmissionLease | null {
-    return (
-      this.tryAcquireHeavy() ??
-      (heapPressureCheck?.() === false ? this.tryAcquireHealthyHeadroom() : null)
-    );
-  }
-
   async acquireHeavyWithin(
     timeoutMs: number,
     signal?: AbortSignal,
     queuedBytes = 0,
     sessionKey = "default",
-    options?: { heapPressureCheck?: () => boolean }
+    options?: {
+      /**
+       * Optional heap-pressure probe (#23776). When provided, this acquisition
+       * may also claim a bounded healthy-headroom slot whenever
+       * `heapPressureCheck()` is false — both on entry and when woken by a
+       * released headroom lease. When omitted, only primary `maxHeavyInFlight`
+       * slots are eligible.
+       */
+      heapPressureCheck?: () => boolean;
+    }
   ): Promise<ChatAdmissionLease | null> {
     const startedAt = Date.now();
     const deadline = startedAt + Math.max(0, Math.floor(timeoutMs));
@@ -661,64 +673,90 @@ export class ChatAdmissionController {
         return null;
       }
       this.#queuedBytes += queuedBytes;
-      // Park into this key's FIFO (creating the key on first use).
-      let queue = this.#queues.get(sessionKey);
-      if (!queue) {
-        queue = [];
-        this.#queues.set(sessionKey, queue);
-        this.#fairKeys.push(sessionKey);
-        this.#queueTimestamps.set(sessionKey, Date.now());
-      }
-      const lane = queue;
-      let resolveParked: (() => void) | null = null;
-      const handoff: { lease: ChatAdmissionLease | null } = { lease: null };
-      const waiter: AdmissionWaiter = {
-        key: sessionKey,
-        heapPressureCheck: options?.heapPressureCheck,
-        resolve: (lease) => {
-          handoff.lease = lease;
-          resolveParked?.();
-        },
-      };
-      const parked = new Promise<void>((resolve) => {
-        resolveParked = () => resolve();
-        lane.push(waiter);
-      });
-      let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
-      const races: Array<Promise<boolean>> = [
-        parked.then(() => false),
-        new Promise<boolean>((resolve) => {
-          deadlineTimer = setTimeout(() => resolve(true), remaining);
-        }),
-      ];
-      let onAbort: (() => void) | null = null;
-      if (signal) {
-        races.push(
-          new Promise<boolean>((resolve) => {
-            const listener = () => resolve(true);
-            onAbort = listener;
-            signal.addEventListener("abort", listener, { once: true });
-            // Already-aborted signals must settle without parking.
-            if (signal.aborted) resolve(true);
-          })
-        );
-      }
-      const timedOut = await Promise.race(races);
-      // The waiter has left its queue (wake, abort, or timeout) — release its charge.
-      this.#queuedBytes = Math.max(0, this.#queuedBytes - queuedBytes);
-      this.#removeWaiter(waiter);
-      // Cancel the deadline timer when abort/release wins; a fired timer is a no-op.
-      if (deadlineTimer) clearTimeout(deadlineTimer);
-      if (onAbort) signal?.removeEventListener("abort", onAbort);
-      if (timedOut || signal?.aborted) {
+      const outcome = await this.#parkWaiter(
+        sessionKey,
+        options?.heapPressureCheck,
+        remaining,
+        queuedBytes,
+        signal
+      );
+      if (outcome.timedOut || signal?.aborted) {
         // A release can grant the slot while a timeout/abort is settling.
         // Return that reservation before exiting so the next lane can progress.
-        handoff.lease?.release();
-        if (!signal?.aborted) this.recordShed("queue_timeout", sessionKey, shedDetails());
+        outcome.lease?.release();
+      }
+      if (signal?.aborted) return null;
+      if (outcome.timedOut) {
+        // Last attempt before shedding (#23776): the heap may have recovered with
+        // no release or arrival to trigger dispatch, leaving an idle headroom slot
+        // this waiter is now eligible for. Capacity freed by the release above is
+        // drained for earlier waiters first.
+        const lateLease = this.#tryAcquireForWaiter(options?.heapPressureCheck);
+        if (lateLease) return lateLease;
+        this.recordShed("queue_timeout", sessionKey, shedDetails());
         return null;
       }
-      if (handoff.lease) return handoff.lease;
+      if (outcome.lease) return outcome.lease;
     }
+  }
+
+  /** Park a waiter in its per-key FIFO until handed a lease, aborted, or timed out. */
+  async #parkWaiter(
+    sessionKey: string,
+    heapPressureCheck: (() => boolean) | undefined,
+    remainingMs: number,
+    queuedBytes: number,
+    signal?: AbortSignal
+  ): Promise<{ timedOut: boolean; lease: ChatAdmissionLease | null }> {
+    // Park into this key's FIFO (creating the key on first use).
+    let queue = this.#queues.get(sessionKey);
+    if (!queue) {
+      queue = [];
+      this.#queues.set(sessionKey, queue);
+      this.#fairKeys.push(sessionKey);
+      this.#queueTimestamps.set(sessionKey, Date.now());
+    }
+    let resolveParked: (() => void) | null = null;
+    const handoff: { lease: ChatAdmissionLease | null } = { lease: null };
+    const waiter: AdmissionWaiter = {
+      key: sessionKey,
+      heapPressureCheck,
+      resolve: (lease) => {
+        handoff.lease = lease;
+        resolveParked?.();
+      },
+    };
+    const parked = new Promise<void>((resolve) => {
+      resolveParked = () => resolve();
+      queue.push(waiter);
+    });
+    let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+    const races: Array<Promise<boolean>> = [
+      parked.then(() => false),
+      new Promise<boolean>((resolve) => {
+        deadlineTimer = setTimeout(() => resolve(true), remainingMs);
+      }),
+    ];
+    let onAbort: (() => void) | null = null;
+    if (signal) {
+      races.push(
+        new Promise<boolean>((resolve) => {
+          const listener = () => resolve(true);
+          onAbort = listener;
+          signal.addEventListener("abort", listener, { once: true });
+          // Already-aborted signals must settle without parking.
+          if (signal.aborted) resolve(true);
+        })
+      );
+    }
+    const timedOut = await Promise.race(races);
+    // The waiter has left its queue (wake, abort, or timeout) — release its charge.
+    this.#queuedBytes = Math.max(0, this.#queuedBytes - queuedBytes);
+    this.#removeWaiter(waiter);
+    // Cancel the deadline timer when abort/release wins; a fired timer is a no-op.
+    if (deadlineTimer) clearTimeout(deadlineTimer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+    return { timedOut, lease: handoff.lease };
   }
 
   /** Remove a parked waiter from its key's queue, dropping empty keys. Idempotent. */
@@ -742,10 +780,17 @@ export class ChatAdmissionController {
 
   /**
    * Round-robin dispatch across per-key queues (#9654 fairness, #10110 global
-   * budget). Called on every release; wakes exactly ONE waiter — the head of
-   * the next key in rotation — reserve the freed slot synchronously before
-   * waking the waiter, so a new arrival cannot steal it. A strict FIFO would let one client's burst consume
+   * budget, #23776 healthy-headroom wakeups). Grants at most ONE slot per call,
+   * starting from the next key in rotation — its head when primary capacity is
+   * being handed out, or its first headroom-eligible waiter otherwise — and
+   * reserves the freed slot synchronously before waking the waiter, so a new
+   * arrival cannot steal it. A strict FIFO would let one client's burst consume
    * every freed slot; rotating the cursor gives each contending key a turn.
+   * Primary slots are preferred and serve any waiter; when primary is full and a
+   * healthy-headroom slot is free, only a waiter with a healthy
+   * `heapPressureCheck` is eligible (preserving the #10437 / #10183 invariant).
+   * Callers that release capacity use `#drainWaiters()` so every slot that is
+   * already free is granted in the same turn.
    */
   #dispatchFair(): boolean {
     const keyCount = this.#fairKeys.length;
@@ -757,6 +802,21 @@ export class ChatAdmissionController {
       if (this.#dispatchFromLane(slotIdx, usePrimary)) return true;
     }
     return false;
+  }
+
+  /**
+   * Grant every currently free slot to eligible parked waiters (#23776). A single
+   * release can unblock more than one waiter when other capacity was already free
+   * — e.g. a headroom slot released while the heap was pressured stays idle until
+   * pressure clears, and the next primary release must not leave a healthy waiter
+   * parked behind it. Every grant reserves its slot synchronously before waking,
+   * so the loop cannot over-admit; `#dispatchFair()` returns false once no slot or
+   * no eligible waiter remains.
+   */
+  #drainWaiters(): void {
+    while (this.#dispatchFair()) {
+      // Each iteration reserves one free slot; stop when none (or no waiter) remains.
+    }
   }
 
   #dispatchFromLane(slotIdx: number, usePrimary: boolean): boolean {
