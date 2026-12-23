@@ -23,6 +23,7 @@ import {
 import {
   discoverOidcEndpoints,
   oidcAdmissionError,
+  oidcSubjectAdmissionError,
   postOidcTokenRequest,
   readOidcDashboardConfig,
   verifyOidcIdToken,
@@ -151,8 +152,12 @@ async function askProvider(
   }
 
   // A provider may omit the ID token here (OpenID Connect Core 12.2). The grant is known to be
-  // good, but roles cannot be checked again.
-  if (body.id_token === undefined || body.id_token === null) return { outcome: "valid" };
+  // good, so roles cannot be checked again, but the subject/email allowlist still applies to the
+  // identity saved from the first ID token.
+  if (body.id_token === undefined || body.id_token === null) {
+    const subjectError = oidcSubjectAdmissionError(grant.sub, grant.email ?? "", config);
+    return subjectError ? { outcome: "ended", reason: subjectError } : { outcome: "valid" };
+  }
   return checkRefreshedIdToken(String(body.id_token), grant, config, endpoints);
 }
 

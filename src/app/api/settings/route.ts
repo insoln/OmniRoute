@@ -10,6 +10,7 @@ import {
 } from "@/lib/db/settings";
 import { countRemotePasskeys } from "@/lib/db/passkeys";
 import { PASSKEY_ONLY_REQUIRES_REMOTE } from "@/lib/auth/passkeyMode";
+import { isOidcPasswordLoginDisabled } from "@/lib/auth/oidcPasswordGate";
 import { getRuntimePorts } from "@/lib/runtime/ports";
 import { updateSettingsSchema } from "@/shared/validation/settingsSchemas";
 import { oidcAdmissionClaimSchema } from "@/shared/utils/oidcAdmissionClaim";
@@ -277,20 +278,35 @@ type OidcPolicyError = { code: string; message: string };
 async function validateOidcPolicyPatch(
   body: Record<string, unknown>
 ): Promise<OidcPolicyError | null> {
-  if (oidcRevalidationIntervalMs(body) > 0 && !isEncryptionEnabled()) {
+  const revalidationEnabled = oidcRevalidationIntervalMs(body) > 0;
+  if (revalidationEnabled && !isEncryptionEnabled()) {
     return {
       code: "OIDC_REVALIDATION_ENCRYPTION_REQUIRED",
       message: "OIDC session revalidation stores refresh tokens and needs STORAGE_ENCRYPTION_KEY",
     };
   }
-  if (
-    body.oidcEnabled === undefined &&
-    body.oidcAllowedSubjects === undefined &&
-    body.oidcAdmissionClaim === undefined
-  ) {
-    return null;
-  }
+  const touchesOidcPolicy =
+    body.oidcEnabled !== undefined ||
+    body.oidcAllowedSubjects !== undefined ||
+    body.oidcAdmissionClaim !== undefined;
+  if (!revalidationEnabled && !touchesOidcPolicy) return null;
   const current = await getSettings();
+  // Turning revalidation on while password sign-in is disabled can lock every operator out:
+  // existing OIDC sessions end at once (they have no stored refresh token yet), and a provider
+  // that returns none stops the next sign-in. Passkeys cannot bypass the identity provider.
+  const turnsOnRevalidation =
+    revalidationEnabled && oidcRevalidationIntervalMs(current as Record<string, unknown>) === 0;
+  if (
+    turnsOnRevalidation &&
+    isOidcPasswordLoginDisabled({ ...(current as Record<string, unknown>), ...body })
+  ) {
+    return {
+      code: "OIDC_REVALIDATION_REQUIRES_PASSWORD_LOGIN",
+      message:
+        "OIDC session revalidation needs password sign-in as a fallback; enable password sign-in before turning it on",
+    };
+  }
+  if (!touchesOidcPolicy) return null;
   const enabled = (body.oidcEnabled as boolean | undefined) ?? current.oidcEnabled === true;
   if (!enabled) return null;
   const subjects = Array.isArray(body.oidcAllowedSubjects)

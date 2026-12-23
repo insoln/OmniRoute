@@ -1,7 +1,11 @@
 import type { JWTPayload } from "jose";
 import { opaqueTokenFingerprint } from "@omniroute/open-sse/utils/opaqueTokenFingerprint.ts";
 import { getDbInstance } from "./core";
-import { OIDC_REVALIDATION_SETTING, oidcRevalidationIntervalMs } from "@/shared/utils/oidcSession";
+import {
+  OIDC_REVALIDATION_GRACE_MS,
+  OIDC_REVALIDATION_SETTING,
+  oidcRevalidationIntervalMs,
+} from "@/shared/utils/oidcSession";
 import { decrypt, encrypt, looksEncrypted } from "./encryption";
 import type { SqliteAdapter } from "./adapters/types";
 
@@ -15,6 +19,8 @@ export type OidcSessionGrant = {
   /** Identity in the first ID token; a refreshed one must carry the same values. */
   iss: string;
   sub: string;
+  /** Verified email from the first ID token, lower-cased; the allowlist without a new ID token. */
+  email: string;
   nonce: string;
   /** The configuration that issued the token, so it is never sent to another provider. */
   issuer: string;
@@ -126,12 +132,52 @@ export function storeOidcSessionGrant(jti: string, grant: OidcSessionGrant): voi
   if (!stored && modeOn) throw new Error("Dashboard session has ended");
 }
 
-function isRevalidationOn(db: SqliteAdapter): boolean {
+/** The stored revalidation interval, read in the caller's transaction instead of the cache. */
+function storedRevalidationIntervalMs(db: SqliteAdapter): number {
   const row = db
     .prepare("SELECT value FROM key_value WHERE namespace = 'settings' AND key = ?")
     .get(OIDC_REVALIDATION_SETTING) as { value: string } | undefined;
-  if (!row) return false;
-  return oidcRevalidationIntervalMs({ [OIDC_REVALIDATION_SETTING]: JSON.parse(row.value) }) > 0;
+  if (!row) return 0;
+  try {
+    return oidcRevalidationIntervalMs({ [OIDC_REVALIDATION_SETTING]: JSON.parse(row.value) });
+  } catch {
+    return 0;
+  }
+}
+
+function isRevalidationOn(db: SqliteAdapter): boolean {
+  return storedRevalidationIntervalMs(db) > 0;
+}
+
+/**
+ * Before a new revalidation interval is stored: end every OIDC session already past its old
+ * deadline and delete its refresh token. Otherwise turning the mode off, or lengthening the
+ * interval, would make a lapsed session valid again without a new provider check.
+ */
+export function revokeLapsedOidcSessions(
+  db: SqliteAdapter,
+  nextIntervalMs: number,
+  now = Date.now()
+): void {
+  const intervalMs = storedRevalidationIntervalMs(db);
+  if (intervalMs === 0 || intervalMs === nextIntervalMs) return;
+  const rows = db
+    .prepare(
+      "SELECT key FROM key_value WHERE namespace = ? AND json_extract(value, '$.oidc') IS NOT NULL"
+    )
+    .all(NAMESPACE) as { key: string }[];
+  for (const row of rows) {
+    let record: Lifetime | null;
+    try {
+      record = read(db, row.key);
+    } catch {
+      continue;
+    }
+    const grant = record?.oidc;
+    if (!record || !grant || record.revoked || !Number.isFinite(grant.checkedAt)) continue;
+    if (now < grant.checkedAt + intervalMs + OIDC_REVALIDATION_GRACE_MS) continue;
+    write(db, row.key, { exp: record.exp, revoked: true });
+  }
 }
 
 /**
