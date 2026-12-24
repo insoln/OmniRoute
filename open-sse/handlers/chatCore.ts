@@ -220,6 +220,10 @@ import {
   type NonStreamingSseTerminalState,
 } from "./chatCore/nonStreamingSse.ts";
 import { parseNonStreamingResponseBody } from "./chatCore/nonStreamingResponseParse.ts";
+import {
+  extractUpstreamErrorEnvelope,
+  type UpstreamErrorEnvelope,
+} from "./chatCore/upstreamErrorEnvelope.ts";
 import { unwrapClinepassEnvelope } from "../utils/clinepassEnvelope.ts";
 import { recordNonStreamingUsageStats } from "./chatCore/nonStreamingUsageStats.ts";
 import {
@@ -3632,7 +3636,78 @@ export async function handleChatCore({
     const normalizedProviderPayload = parsed.normalizedProviderPayload;
     const looksLikeSSE = parsed.looksLikeSSE;
 
+    const handleNonStreamingUpstreamErrorEnvelope = (upstreamError: UpstreamErrorEnvelope) => {
+      const errorConnectionId = getCurrentConnectionId();
+      const errMsg = formatProviderError(
+        new Error(upstreamError.message),
+        provider,
+        model,
+        upstreamError.statusCode
+      );
+      const clientErrorBody = buildErrorBody(
+        upstreamError.statusCode,
+        errMsg,
+        upstreamError.rawEnvelope
+      );
+      if (upstreamError.errorCode) {
+        clientErrorBody.error.code = upstreamError.errorCode;
+      }
+      if (upstreamError.errorType) {
+        clientErrorBody.error.type = upstreamError.errorType;
+      }
+      const providerErrorPayload = looksLikeSSE
+        ? { _streamed: true, _format: "sse-json", summary: upstreamError.rawEnvelope }
+        : upstreamError.rawEnvelope;
+
+      reqLogger.logError(new Error(upstreamError.message), finalBody || translatedBody);
+      reqLogger.logProviderResponse(
+        providerResponse.status,
+        providerResponse.statusText,
+        providerResponse.headers,
+        providerErrorPayload
+      );
+      appendRequestLog({
+        model,
+        provider,
+        connectionId: errorConnectionId,
+        status: `FAILED ${upstreamError.statusCode}`,
+      }).catch(() => {});
+      persistAttemptLogs({
+        status: upstreamError.statusCode,
+        error: errMsg,
+        responseBody: upstreamError.rawEnvelope,
+        providerRequest: finalBody || translatedBody,
+        providerResponse: providerErrorPayload,
+        clientResponse: clientErrorBody,
+        claudeCacheMeta: claudePromptCacheLogMeta,
+        cacheSource: "upstream",
+      });
+      persistFailureUsage(upstreamError.statusCode, upstreamError.failureUsageCode);
+      finalizePendingScope(pendingScope, {
+        providerResponse: providerErrorPayload,
+        clientResponse: clientErrorBody,
+        status: upstreamError.statusCode,
+        error: errMsg,
+        errorCode: upstreamError.failureUsageCode,
+      });
+      trackPendingRequest(model, provider, pendingConnId, false);
+      return createErrorResult(
+        upstreamError.statusCode,
+        errMsg,
+        upstreamError.retryAfterMs,
+        upstreamError.errorCode,
+        upstreamError.errorType,
+        upstreamError.rawEnvelope
+      );
+    };
+
     if (parsed.kind === "invalid_sse") {
+      const sseUpstreamError = parsed.errorEnvelope
+        ? extractUpstreamErrorEnvelope(parsed.errorEnvelope)
+        : null;
+      if (sseUpstreamError) {
+        return handleNonStreamingUpstreamErrorEnvelope(sseUpstreamError);
+      }
       appendRequestLog({
         model,
         provider,
@@ -3735,6 +3810,15 @@ export async function handleChatCore({
       responseBody = unwrapped;
     }
     responseBody = unwrapClineNonStreamingEnvelope(provider, responseBody);
+
+    // Detect structured upstream error envelopes returned inside HTTP 200 JSON
+    // responses (e.g. oMLX `prefill_memory_exceeded` / `{ error: { ... }, type: "error" }`)
+    // BEFORE response translation and `detectMalformedNonStream` misclassify them as
+    // `502 malformed_translated_response:empty_choices`.
+    const upstreamErrorEnvelope = extractUpstreamErrorEnvelope(responseBody);
+    if (upstreamErrorEnvelope) {
+      return handleNonStreamingUpstreamErrorEnvelope(upstreamErrorEnvelope);
+    }
 
     // Check for empty content response (fake success) - trigger fallback
     if (isEmptyContentResponse(responseBody)) {

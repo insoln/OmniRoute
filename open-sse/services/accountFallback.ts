@@ -196,7 +196,8 @@ export const OAUTH_INVALID_TOKEN_SIGNALS = [
 export const CONTEXT_OVERFLOW_PATTERNS = [
   /\binput is too long\b/i,
   /\binput too long\b/i,
-  /\bcontext.*(too long|exceeded|overflow|limit)/i,
+  /\bcontext.*(too long|too large|exceeded|overflow|limit)/i,
+  /\bprefill_memory_exceeded\b/i,
   /\btoo many tokens\b/i,
   /\bprompt is too long\b/i,
   /\bcontext window/i,
@@ -1594,7 +1595,10 @@ export function checkFallbackError(
         // access denial when the message text confirms it is about the model.
         (MODEL_ACCESS_AMBIGUOUS_TYPES.has(structuredType) && matchesModelAccessPattern));
 
-    const isOverflow = CONTEXT_OVERFLOW_PATTERNS.some((p) => p.test(errorStr));
+    const isOverflow =
+      CONTEXT_OVERFLOW_PATTERNS.some((p) => p.test(errorStr)) ||
+      structuredCode === "context_length_exceeded" ||
+      structuredCode === "prefill_memory_exceeded";
     const isMalformed = MALFORMED_REQUEST_PATTERNS.some((p) => p.test(errorStr));
     const isParamValidation = PARAM_VALIDATION_PATTERNS.some((p) => p.test(errorStr));
     const isModelAccessDenied = isModelAccessDeniedStructured || matchesModelAccessPattern;

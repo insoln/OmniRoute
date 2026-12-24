@@ -91,6 +91,9 @@ export const CONTEXT_OVERFLOW_SIGNALS = [
   "context length",
   "exceed.*context",
   "messages exceed",
+  "prefill_memory_exceeded",
+  "prefill context too large",
+  "context too large",
 ];
 
 export const CONTEXT_OVERFLOW_REGEX = new RegExp(CONTEXT_OVERFLOW_SIGNALS.join("|"), "i");

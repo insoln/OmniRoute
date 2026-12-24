@@ -14,6 +14,7 @@ interface ErrorResponseBody {
     message: string;
     type?: string;
     code?: string;
+    omlx_code?: string;
   };
   upstream_details?: Record<string, unknown> | null; // sanitized upstream provider body
 }
@@ -113,7 +114,23 @@ export function buildErrorBody(
   if (upstreamDetails !== undefined && upstreamDetails !== null) {
     const sanitized = sanitizeUpstreamDetails(upstreamDetails);
     if (sanitized !== null && typeof sanitized === "object" && !Array.isArray(sanitized)) {
-      body.upstream_details = sanitized as Record<string, unknown>;
+      const sanitizedRecord = sanitized as Record<string, unknown>;
+      body.upstream_details = sanitizedRecord;
+      const nestedError =
+        sanitizedRecord.error &&
+        typeof sanitizedRecord.error === "object" &&
+        !Array.isArray(sanitizedRecord.error)
+          ? (sanitizedRecord.error as Record<string, unknown>)
+          : null;
+      const omlxCode =
+        typeof nestedError?.omlx_code === "string" && nestedError.omlx_code.trim()
+          ? nestedError.omlx_code.trim()
+          : typeof sanitizedRecord.omlx_code === "string" && sanitizedRecord.omlx_code.trim()
+            ? sanitizedRecord.omlx_code.trim()
+            : undefined;
+      if (omlxCode) {
+        body.error.omlx_code = omlxCode;
+      }
     }
   }
 
@@ -339,7 +356,7 @@ export async function parseUpstreamError(response: Response, provider: string | 
       message = clinepassEnvError
         ? clinepassEnvError.message
         : json.error?.message || json.message || json.error || text;
-      errorCode = json.error?.code || json.code;
+      errorCode = json.error?.code || json.error?.omlx_code || json.code || json.omlx_code;
       errorType = json.error?.type || json.type;
     } catch {
       message = text;
