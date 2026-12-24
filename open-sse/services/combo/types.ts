@@ -13,8 +13,21 @@ export const RESET_WINDOW_NAMES = ["weekly", "session", "monthly"] as const;
 export type ComboRetryAfter = string | number | Date;
 
 export type ComboErrorBody = {
-  error?: { code?: string | null; message?: string | null } | string;
+  error?:
+    | {
+        code?: string | null;
+        type?: string | null;
+        omlx_code?: string | null;
+        error_type?: string | null;
+        message?: string | null;
+      }
+    | string;
+  code?: string | null;
+  type?: string | null;
+  omlx_code?: string | null;
+  error_type?: string | null;
   message?: string | null;
+  detail?: string | Record<string, unknown> | null;
   retryAfter?: ComboRetryAfter | null;
 } | null;
 
@@ -83,6 +96,7 @@ export type ComboNestingContext = {
   visitedComboNames: string[];
   rootComboName: string;
   attemptBudget: { count: number; limit: number };
+  skippedModels?: string[];
 };
 
 export type HandleComboChatOptions = {
@@ -102,7 +116,10 @@ export type HandleComboChatOptions = {
 export type HandleRoundRobinOptions = Omit<
   HandleComboChatOptions,
   "relayOptions" | "apiKeyAllowedConnections"
->;
+> & {
+  skippedModels?: string[];
+  failedPinnedResult?: Response | null;
+};
 
 export type HistoricalLatencyStatsEntry = {
   totalRequests?: number;
