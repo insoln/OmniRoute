@@ -205,6 +205,7 @@ export const CONTEXT_OVERFLOW_PATTERNS = [
   /\bmax.*token/i,
   /\btoken limit/i,
   /\brequest too large\b/i,
+  /\bprefill[_\s-]?memory[_\s-]?(?:exceeded|guard|limit)\b/i,
 ];
 
 // Structured error codes that reliably indicate model access denied

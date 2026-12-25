@@ -8,7 +8,6 @@
 import {
   checkFallbackError,
   classifyLockoutReason,
-  CONTEXT_OVERFLOW_PATTERNS,
   decayModelFailureCount,
   formatRetryAfter,
   getModelLockoutInfo,
@@ -191,8 +190,15 @@ import {
   reorderByTaskWeight,
 } from "./taskAwareRouting.ts";
 import { expandTargetsByFingerprints } from "./combo/fingerprintExpansion.ts";
+import {
+  evaluatePinnedFailure,
+  isBodySpecific400,
+  isContextOverflow400,
+  isParamValidation400,
+} from "./combo/pinnedFallback.ts";
 
 export { RESET_WINDOW_NAMES };
+export { evaluatePinnedFailure, isBodySpecific400, isContextOverflow400, isParamValidation400 };
 export { QUOTA_SOFT_DEPRIORITIZE_FACTOR, setCandidateQuotaSoftPenalty };
 export { scoreAutoTargets, expandAutoComboCandidatePool };
 export type { SingleModelTarget, ResolvedComboTarget };
@@ -656,32 +662,6 @@ async function isPinnedModelDurablyUnhealthy(pinnedModel: string): Promise<boole
  * @param {Object} options.log - Logger object
  * @returns {Promise<Response>}
  */
-// #2101 guard helpers: a 400 caused by context overflow or parameter validation
-// is NOT body-specific — different combo targets have different context windows /
-// output limits, so the request should fall through to the next target instead of
-// being short-circuited. Exported as pure predicates so the guard is unit-testable.
-/** @param {string} errorText */
-export function isContextOverflow400(errorText) {
-  return (
-    /\bcontext.*(?:length_exceeded|too long|overflow|exceeded|window|limit)\b/i.test(errorText) ||
-    /exceeds.*context/i.test(errorText) ||
-    /your input exceeds/i.test(errorText) ||
-    // Reuse accountFallback.ts's CONTEXT_OVERFLOW_PATTERNS (single source of truth)
-    // so wording like Kimi's "exceeded model token limit" — which never says the
-    // literal word "context" — is still recognized as an overflow/fallback-worthy
-    // 400 instead of halting the whole combo (issue #6637).
-    CONTEXT_OVERFLOW_PATTERNS.some((p) => p.test(errorText))
-  );
-}
-/** @param {string} errorText */
-export function isParamValidation400(errorText) {
-  return (
-    /\bmax_tokens\b.*(?:illegal|must|range|invalid)/i.test(errorText) ||
-    /\bparameter is illegal\b/i.test(errorText) ||
-    /\bis illegal.*range\b/i.test(errorText)
-  );
-}
-
 /** @param {object} options */
 export async function handleComboChat({
   body,
@@ -696,6 +676,7 @@ export async function handleComboChat({
   apiKeyAllowedConnections = null,
   nesting = null,
 }: HandleComboChatOptions): Promise<Response> {
+  const originalBodyModel = body?.model;
   const comboCtx = createComboContext({ body, combo, settings, relayOptions, log });
   const {
     strategy,
@@ -716,6 +697,9 @@ export async function handleComboChat({
     comboTargetTimeoutMs,
     log,
   });
+
+  let failedPinnedModel: string | null = null;
+  let failedPinnedResult: Response | null = null;
 
   // Route to pinned model if context caching specifies one (Fix #679)
   if (pinnedModel) {
@@ -779,27 +763,43 @@ export async function handleComboChat({
             `Pinned model ${pinnedModel} returned 200 but failed quality check: ${pinnedQuality.reason}, falling through to combo retry/fallback`
           );
         } else {
-          const pinnedStatus = pinnedResult.status || 500;
-          if (![408, 429, 500, 502, 503, 504].includes(pinnedStatus)) {
+          const pinnedProvider = parseModel(pinnedModel).provider;
+          const pinnedProfile = pinnedProvider
+            ? await getRuntimeProviderProfile(pinnedProvider)
+            : null;
+          const pinnedDecision = await evaluatePinnedFailure(
+            pinnedResult,
+            pinnedModel,
+            pinnedProfile
+          );
+          if (!pinnedDecision.shouldFallback) {
             return pinnedResult;
+          }
+          if (pinnedDecision.skipPinnedTarget) {
+            failedPinnedModel = pinnedModel;
+            failedPinnedResult = pinnedResult;
           }
           log.warn(
             "COMBO",
-            `Pinned model ${pinnedModel} failed (${pinnedStatus}), falling through to combo retry/fallback`
+            `Pinned model ${pinnedModel} failed (${pinnedDecision.status}: ${pinnedDecision.reason}), dropping pin and falling through to combo retry/fallback`
           );
         }
       }
       // Fall through to the target iteration loop below — retries and sibling
       // models will be tried via the normal combo machinery.
+    } else {
+      log.warn(
+        "COMBO",
+        pinInCombo
+          ? `Context-cache pin "${pinnedModel}" provider durably unhealthy — dropping pin, using strategy`
+          : `Stale context-cache pin "${pinnedModel}" not in combo "${combo.name}" targets — dropping pin, using strategy`
+      );
     }
-    log.warn(
-      "COMBO",
-      pinInCombo
-        ? `Context-cache pin "${pinnedModel}" provider durably unhealthy — dropping pin, using strategy`
-        : `Stale context-cache pin "${pinnedModel}" not in combo "${combo.name}" targets — dropping pin, using strategy`
-    );
-    // Fall through to the normal target iteration loop below — the pin is
-    // dropped, so the combo strategy picks the best available target.
+    // Restore original body.model before falling through so fallback targets do
+    // not inherit the dropped/failed pinned model identifier in request body.
+    if (originalBodyModel !== undefined) {
+      body = { ...body, model: originalBodyModel };
+    }
   }
 
   // Fusion strategy: parallel panel + judge synthesis. Handled in a separate module
@@ -870,13 +870,22 @@ export async function handleComboChat({
     });
   }
 
-  const nestingContext = nesting || {
-    depth: 0,
-    maxDepth: clampComboDepth(config.maxComboDepth),
-    visitedComboNames: [combo.name],
-    rootComboName: combo.name,
-    attemptBudget: { count: 0, limit: MAX_GLOBAL_ATTEMPTS },
-  };
+  const skippedModels = new Set<string>([
+    ...(nesting?.skippedModels || []),
+    ...(failedPinnedModel ? [failedPinnedModel] : []),
+  ]);
+  const skippedModelsList = skippedModels.size > 0 ? [...skippedModels] : undefined;
+
+  const nestingContext = nesting
+    ? { ...nesting, ...(skippedModelsList ? { skippedModels: skippedModelsList } : {}) }
+    : {
+        depth: 0,
+        maxDepth: clampComboDepth(config.maxComboDepth),
+        visitedComboNames: [combo.name],
+        rootComboName: combo.name,
+        attemptBudget: { count: 0, limit: MAX_GLOBAL_ATTEMPTS },
+        ...(skippedModelsList ? { skippedModels: skippedModelsList } : {}),
+      };
   const nestedComboMode = normalizeNestedComboMode(config.nestedComboMode);
 
   const executeModeUnits =
@@ -894,7 +903,15 @@ export async function handleComboChat({
   ]);
 
   if (hasExecutableComboRef && simpleExecuteStrategies.has(strategy)) {
-    let runtimeUnits = executeModeUnits;
+    let runtimeUnits =
+      skippedModels.size > 0
+        ? executeModeUnits.filter(
+            (unit) => unit.kind !== "model" || !skippedModels.has(unit.modelStr)
+          )
+        : executeModeUnits;
+    if (runtimeUnits.length === 0 && failedPinnedResult) {
+      return failedPinnedResult;
+    }
     let unitExecutionStrategy = strategy;
     if (strategy === "weighted") {
       const stickyLimit = clampStickyWeightedTargetLimit(
@@ -1006,6 +1023,8 @@ export async function handleComboChat({
       settings,
       allCombos,
       signal,
+      skippedModels: skippedModelsList,
+      failedPinnedResult,
     });
   }
 
@@ -1113,6 +1132,12 @@ export async function handleComboChat({
         );
 
   orderedTargets = await applyRequestTagRouting(orderedTargets, body, log);
+  if (skippedModels.size > 0) {
+    orderedTargets = orderedTargets.filter((target) => !skippedModels.has(target.modelStr));
+    if (orderedTargets.length === 0 && failedPinnedResult) {
+      return failedPinnedResult;
+    }
+  }
 
   if (strategy === "weighted") {
     log.info(
@@ -2088,15 +2113,7 @@ export async function handleComboChat({
           // These should fall through so the next combo target can try.
           if (
             result.status === 400 &&
-            fallbackResult.shouldFallback &&
-            !isContextOverflow400(errorText) &&
-            !isParamValidation400(errorText) &&
-            (errorText.toLowerCase().includes("context") ||
-              errorText.toLowerCase().includes("prompt") ||
-              errorText.toLowerCase().includes("token") ||
-              errorText.toLowerCase().includes("malformed") ||
-              errorText.toLowerCase().includes("invalid") ||
-              errorText.toLowerCase().includes("bad request"))
+            isBodySpecific400(errorText, fallbackResult.shouldFallback, errorBody)
           ) {
             log.warn(
               "COMBO",
@@ -2345,6 +2362,9 @@ export async function handleComboChat({
 
       // All set retries exhausted — return the final error
       if (!lastStatus) {
+        if (failedPinnedResult) {
+          return failedPinnedResult;
+        }
         notifyWebhookEvent("request.failed", {
           combo: combo.name,
           reason: "ALL_ACCOUNTS_INACTIVE",
@@ -2466,6 +2486,8 @@ async function handleRoundRobinCombo({
   settings,
   allCombos,
   signal,
+  skippedModels,
+  failedPinnedResult,
 }: HandleRoundRobinOptions): Promise<Response> {
   const config = settings
     ? resolveComboConfig(combo, settings)
@@ -2501,11 +2523,18 @@ async function handleRoundRobinCombo({
         }
     : allCombos;
 
-  const orderedTargets = resolveComboTargets(
+  const resolvedTargets = resolveComboTargets(
     rrExpandedCombo,
     rrExpandedAllCombos,
     clampComboDepth(config.maxComboDepth)
   );
+  const skippedModelsSet = skippedModels?.length ? new Set(skippedModels) : null;
+  const orderedTargets = skippedModelsSet
+    ? resolvedTargets.filter((target) => !skippedModelsSet.has(target.modelStr))
+    : resolvedTargets;
+  if (orderedTargets.length === 0 && failedPinnedResult) {
+    return failedPinnedResult;
+  }
   const tagFilteredTargets = await applyRequestTagRouting(orderedTargets, body, log);
   const evalRankedTargets = orderTargetsByEvalScores(tagFilteredTargets, config.evalRouting, log);
   const filteredTargets = filterTargetsByRequestCompatibility(
@@ -3181,6 +3210,9 @@ async function handleRoundRobinCombo({
   }
 
   if (!lastStatus) {
+    if (failedPinnedResult) {
+      return failedPinnedResult;
+    }
     return new Response(
       JSON.stringify({
         error: {
