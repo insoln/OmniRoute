@@ -12,7 +12,7 @@
  */
 
 import { normalizePayloadForLog } from "@/lib/logPayloads";
-import { extractSSEErrorMessage } from "../sseParser.ts";
+import { extractSSEErrorMessage, extractSSEErrorPayload } from "../sseParser.ts";
 import { readNonStreamingResponseBody } from "./nonStreamingResponseBody.ts";
 import {
   normalizeNonStreamingEventPayload,
@@ -41,6 +41,7 @@ export type NonStreamingParseResult =
       message: string;
       looksLikeSSE: true;
       normalizedProviderPayload: unknown;
+      errorEnvelope?: Record<string, unknown> | null;
     }
   | {
       kind: "invalid_json";
@@ -92,6 +93,7 @@ export async function parseNonStreamingResponseBody(opts: {
       // failure with an error-only chunk (`data: {"error":{"message":"Devin CLI not found..."}}`)
       // that carries no `choices`. Surface that real, sanitized message instead of the generic 502
       // so the actionable error is not swallowed (#3324).
+      const errorEnvelope = extractSSEErrorPayload(streamPayload);
       const surfacedSseError = extractSSEErrorMessage(streamPayload);
       const invalidSseMessage =
         surfacedSseError || "Invalid SSE response for non-streaming request";
@@ -100,6 +102,7 @@ export async function parseNonStreamingResponseBody(opts: {
         message: invalidSseMessage,
         looksLikeSSE: true,
         normalizedProviderPayload,
+        ...(errorEnvelope ? { errorEnvelope } : {}),
       };
     }
 

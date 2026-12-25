@@ -18,7 +18,11 @@ import { sanitizeErrorMessage } from "../utils/error.ts";
  * `null` when no error-only chunk is present (so valid-content streams are left
  * to the normal parsers).
  */
-export function extractSSEErrorMessage(rawSSE: unknown): string | null {
+/**
+ * Extract the first error-only SSE JSON payload (`data: {"error":...}`) from a
+ * buffered SSE stream that carries no `choices` array.
+ */
+export function extractSSEErrorPayload(rawSSE: unknown): Record<string, unknown> | null {
   const lines = String(rawSSE || "").split("\n");
 
   for (const line of lines) {
@@ -41,28 +45,34 @@ export function extractSSEErrorMessage(rawSSE: unknown): string | null {
     // normal content parsers so the valid-SSE path is never short-circuited.
     if (Array.isArray(record.choices)) continue;
 
-    const err = record.error;
-    if (err == null) continue;
-
-    let message = "";
-    if (typeof err === "string") {
-      message = err;
-    } else if (typeof err === "object" && !Array.isArray(err)) {
-      const errRecord = err as Record<string, unknown>;
-      if (typeof errRecord.message === "string") {
-        message = errRecord.message;
-      } else {
-        message = JSON.stringify(err);
-      }
-    } else {
-      message = String(err);
-    }
-
-    const sanitized = sanitizeErrorMessage(message);
-    if (sanitized) return sanitized;
+    if (record.error == null) continue;
+    return record;
   }
 
   return null;
+}
+
+export function extractSSEErrorMessage(rawSSE: unknown): string | null {
+  const record = extractSSEErrorPayload(rawSSE);
+  if (!record) return null;
+
+  const err = record.error;
+  let message = "";
+  if (typeof err === "string") {
+    message = err;
+  } else if (typeof err === "object" && !Array.isArray(err)) {
+    const errRecord = err as Record<string, unknown>;
+    if (typeof errRecord.message === "string") {
+      message = errRecord.message;
+    } else {
+      message = JSON.stringify(err);
+    }
+  } else {
+    message = String(err);
+  }
+
+  const sanitized = sanitizeErrorMessage(message);
+  return sanitized || null;
 }
 
 /**
