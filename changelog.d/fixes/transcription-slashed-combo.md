@@ -1,0 +1,1 @@
+- **fix(audio):** `/v1/audio/transcriptions` runs a combo whose name contains `/` (for example `local/stt`). Until now such a name was refused with "Invalid transcription model", although `/v1/models` lists the combo.
