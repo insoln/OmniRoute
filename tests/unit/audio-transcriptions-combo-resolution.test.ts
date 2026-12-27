@@ -108,6 +108,55 @@ test("a combo name is expanded to its target instead of being rejected", async (
   );
 });
 
+test("a combo name with a slash runs the combo, falls back and keeps the key's model gate", async () => {
+  const { createApiKey, updateApiKeyPermissions } = await import("../../src/lib/db/apiKeys.ts");
+  for (const prefix of ["slashstt-a", "slashstt-b"]) {
+    await createProviderNode({
+      id: `openai-compatible-audio-transcriptions-${prefix}`,
+      type: "openai-compatible",
+      name: prefix,
+      prefix,
+      apiType: "audio-transcriptions",
+      baseUrl: `http://localhost:9000/${prefix}`,
+    } as Parameters<typeof createProviderNode>[0]);
+  }
+  await createCombo({
+    name: "local/stt",
+    strategy: "priority",
+    config: { maxRetries: 0 },
+    models: ["slashstt-a/whisper-1", "slashstt-b/whisper-1"],
+  } as Parameters<typeof createCombo>[0]);
+  // The stored combo wins over an alias with the same name.
+  await updateSettings({ modelAliases: { "local/stt": "bogus/not-the-combo-target" } });
+
+  const upstreamCalls: string[] = [];
+  globalThis.fetch = (async (url: RequestInfo | URL) => {
+    upstreamCalls.push(String(url));
+    return String(url).includes("slashstt-a")
+      ? new Response(JSON.stringify({ error: { message: "down" } }), { status: 503 })
+      : new Response(JSON.stringify({ text: "ok" }), {
+          headers: { "Content-Type": "application/json" },
+        });
+  }) as typeof fetch;
+
+  const res = await route.POST(transcriptionRequest("local/stt"));
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal(upstreamCalls.length, 2);
+  assert.match(upstreamCalls[0], /slashstt-a/);
+  assert.match(upstreamCalls[1], /slashstt-b/);
+
+  const key = await createApiKey("slashed-combo-policy-test", "test-machine");
+  await updateApiKeyPermissions(key.id, {
+    blockedModels: ["slashstt-a/whisper-1", "slashstt-b/whisper-1"],
+  });
+  upstreamCalls.length = 0;
+  const request = transcriptionRequest("local/stt");
+  request.headers.set("Authorization", `Bearer ${key.key}`);
+  const refused = await route.POST(request);
+  assert.ok(refused.status >= 400, await refused.clone().text());
+  assert.deepEqual(upstreamCalls, []);
+});
+
 test("an unknown bare name is still rejected with the format hint", async () => {
   globalThis.fetch = (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch;
 

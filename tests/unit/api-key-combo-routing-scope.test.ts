@@ -239,7 +239,7 @@ const ROUTE_COMBO_ROUTING: Record<string, Array<string | null>> = {
   "src/app/api/v1/embeddings/route.ts": ['"exact-or-prefixed"'],
   "src/app/api/v1/rerank/route.ts": ['"exact-bare"'],
   "src/app/api/v1/audio/speech/route.ts": ['"exact-bare"'],
-  "src/app/api/v1/audio/transcriptions/route.ts": ['"exact-bare"'],
+  "src/app/api/v1/audio/transcriptions/route.ts": ['"exact"'],
   "src/app/api/v1/audio/translations/route.ts": ['"exact-bare"'],
   "src/app/api/v1/images/generations/route.ts": ['"exact-bare"'],
   // The second call runs only when the model is not a stored combo name.
