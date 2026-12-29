@@ -58,6 +58,8 @@ import {
   type RemoteMediaFetcher,
 } from "../utils/transcriptionRemoteAudio.ts";
 
+const MULTIPART_TRANSCRIPTION_TIMEOUT_MS = 120_000;
+
 type TranscriptionCredentials = {
   apiKey?: string;
   accessToken?: string;
@@ -1323,11 +1325,15 @@ async function transcribeAudio(
     "timestamp_granularities[]": readOpenAiTimestampGranularities(formData),
   });
 
+  // Batch transcription can take longer than the direct transport's response-start watchdog.
+  const deadline = AbortSignal.timeout(MULTIPART_TRANSCRIPTION_TIMEOUT_MS);
+  const upstreamSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   try {
     const res = await fetch(providerConfig.baseUrl, {
       method: "POST",
       headers: { ...buildAuthHeaders(providerConfig, token), "Content-Type": multipartCT },
       body: multipartBody,
+      signal: upstreamSignal,
     });
 
     if (!res.ok) {
@@ -1342,6 +1348,9 @@ async function transcribeAudio(
       headers: { "Content-Type": respContentType },
     });
   } catch (err) {
+    if (deadline.aborted && upstreamSignal.reason === deadline.reason) {
+      return audioErrorResponse(504, "Transcription provider timed out");
+    }
     const error = err instanceof Error ? err : new Error(String(err));
     return audioErrorResponse(500, `Transcription request failed: ${error.message}`);
   }
